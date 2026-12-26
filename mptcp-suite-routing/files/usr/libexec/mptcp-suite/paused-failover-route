@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 MODE="${1:---dry-run}"; ACTION="${2:-}"
-IP="${MPTCP_IP_BIN:-ip}"; PING="${MPTCP_PING_BIN:-ping}"
+IP="${MPTCP_IP_BIN:-/usr/libexec/ip-full}"; PING="${MPTCP_PING_BIN:-ping}"
+[ -n "${MPTCP_IP_BIN:-}" ] || [ -x "$IP" ] || IP=ip
 PDEV="${3:-}"; PGW="${4:-}"; PMET="${5:-}"
 SDEV="${6:-}"; SGW="${7:-}"; SMET="${8:-}"
 URL="${9:-https://connectivitycheck.gstatic.com/generate_204}"

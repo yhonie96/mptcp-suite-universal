@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 MODE="${1:---dry-run}"
-UCI="${MPTCP_UCI_BIN:-uci}"; IP="${MPTCP_IP_BIN:-ip}"; FLOCK="${MPTCP_FLOCK_BIN:-flock}"
+UCI="${MPTCP_UCI_BIN:-uci}"; IP="${MPTCP_IP_BIN:-/usr/libexec/ip-full}"; FLOCK="${MPTCP_FLOCK_BIN:-flock}"
+[ -n "${MPTCP_IP_BIN:-}" ] || [ -x "$IP" ] || IP=ip
 TABLE="${MPTCP_POLICY_TABLE:-101}"; MARK="${MPTCP_POLICY_MARK:-0x102}"; PRIORITY="${MPTCP_POLICY_PRIORITY:-99}"
 LOCK="${MPTCP_POLICY_LOCK:-/tmp/mptcp-paused-policy.lock}"; SNAP="${MPTCP_POLICY_SNAPSHOT:-/tmp/mptcp-paused-policy.snapshot.$$}"
 get(){ "$UCI" -q get "$1"; }

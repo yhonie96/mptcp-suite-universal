@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-UCI="${MPTCP_UCI_BIN:-uci}"; PING="${MPTCP_PING_BIN:-ping}"; IP="${MPTCP_IP_BIN:-ip}"; CURL="${MPTCP_CURL_BIN:-curl}"
+UCI="${MPTCP_UCI_BIN:-uci}"; PING="${MPTCP_PING_BIN:-ping}"; IP="${MPTCP_IP_BIN:-/usr/libexec/ip-full}"; CURL="${MPTCP_CURL_BIN:-curl}"
+[ -n "${MPTCP_IP_BIN:-}" ] || [ -x "$IP" ] || IP=ip
 ROUTE="${MPTCP_PAUSED_FAILOVER_ROUTE_BIN:-/usr/libexec/mptcp-suite/paused-failover-route}"
 POLICY="${MPTCP_PAUSED_POLICY_FAILOVER_BIN:-/usr/libexec/mptcp-suite/paused-policy-failover}"
 POLICY_STATE="${MPTCP_PAUSED_POLICY_STATE:-/tmp/mptcp-paused-policy.state}"
@@ -23,6 +24,19 @@ probe(){
  "$PING" -c 1 -W 2 -I "$1" "$PROBE_IP_PRIMARY" >/dev/null 2>&1 && return 0
  "$PING" -c 1 -W 2 -I "$1" "$PROBE_IP_SECONDARY" >/dev/null 2>&1
 }
+probe_primary_source(){
+ ADDRS="$("$IP" -4 -o addr show dev "$PDEV" scope global 2>/dev/null)" || return 1
+ for SRC in $(printf '%s\n' "$ADDRS" | awk '$3 == "inet" { split($4, a, "/"); print a[1] }'); do
+  for DST in "$PROBE_IP_PRIMARY" "$PROBE_IP_SECONDARY"; do
+   LOOKUP="$("$IP" -4 route get "$DST" from "$SRC" 2>/dev/null)" || continue
+   printf '%s\n' "$LOOKUP" | awk -v dev="$PDEV" -v gw="$PGW" '
+    NR == 1 { for (i=1; i<NF; i++) { if ($i=="dev") d=$(i+1); if ($i=="via") g=$(i+1) } }
+    END { exit !(d==dev && g==gw) }' || continue
+   "$PING" -c 1 -W 2 -I "$SRC" "$DST" >/dev/null 2>&1 && return 0
+  done
+ done
+ return 1
+}
 load_config(){
  PIF="$(get mptcp_suite.failover.primary_interface)"; PIF="${PIF:-$(get mptcp_suite.core.primary_wan)}"
  SIF="$(get mptcp_suite.failover.secondary_interface)"; SIF="${SIF:-$(get mptcp_suite.core.secondary_wan)}"
@@ -41,7 +55,16 @@ actual_mode(){
 actual_policy_mode(){
  PR="$("$IP" route show table "$POLICY_TABLE" 2>/dev/null || true)"
  case "$PR" in
-  *"default via $SGW dev $SDEV"*) echo secondary;;
+  *"default via $SGW dev $SDEV"*)
+   case "$PR" in
+    *"default via $PGW dev $PDEV"*)
+     # Netifd can reinstall the secondary route before the fallback is removed.
+     EFFECTIVE="$("$IP" -4 route get "$PROBE_IP_SECONDARY" mark "${MPTCP_POLICY_MARK:-0x102}" 2>/dev/null || true)"
+     printf '%s\n' "$EFFECTIVE" | awk -v table="$POLICY_TABLE" -v pg="$PGW" -v pd="$PDEV" -v sg="$SGW" -v sd="$SDEV" '
+      NR==1 { for (i=1;i<NF;i++) { if ($i=="table") t=$(i+1); if ($i=="via") g=$(i+1); if ($i=="dev") d=$(i+1) } }
+      END { if (t==table && g==pg && d==pd) print "primary"; else if (t==table && g==sg && d==sd) print "secondary"; else print "unknown" }';;
+    *) echo secondary;;
+   esac;;
   *"default via $PGW dev $PDEV"*) echo primary;;
   *"default "*) echo unknown;;
   *) echo empty;;
@@ -68,7 +91,7 @@ policy_cycle(){
  if [ "$ACT_PMODE" = primary ] || [ "$ACT_PMODE" = secondary ]; then
   PMODE="$ACT_PMODE"
  fi
- POK=0; SOK=0; probe "$PDEV" && POK=1; probe "$SDEV" && SOK=1
+ POK=0; SOK=0; { probe "$PDEV" || probe_primary_source; } && POK=1; probe "$SDEV" && SOK=1
  if [ "$ACT_PMODE" = unknown ] || [ "$ACT_PMODE" = empty ]; then
   if [ "$SOK" = 1 ]; then
    if "$POLICY" --secondary >/dev/null 2>&1; then PMODE=secondary; SFC=0; SRC=0; refresh_dns; else log ERROR=policy_secondary_restore; fi
@@ -114,13 +137,17 @@ cycle(){
   fi
   if [ "$FC" -ge "$FAIL" ]; then
    [ "$SOK" = 1 ] || { log KEEP=both_unhealthy; save; return; }
-   MPTCP_PAUSED_FAILOVER_APPLY=1 "$ROUTE" --apply FAILOVER "$PDEV" "$PGW" "$PMET" "$SDEV" "$SGW" "$SMET" "$URL" "$PROBE_IP_PRIMARY" "$PROBE_IP_SECONDARY" || { log ERROR=failover_transaction; save; return 1; }
+   ROUTE_RESULT="$(MPTCP_PAUSED_FAILOVER_APPLY=1 "$ROUTE" --apply FAILOVER "$PDEV" "$PGW" "$PMET" "$SDEV" "$SGW" "$SMET" "$URL" "$PROBE_IP_PRIMARY" "$PROBE_IP_SECONDARY" 2>&1)" || {
+    ROUTE_RC=$?; log "ERROR=failover_transaction rc=$ROUTE_RC detail=$ROUTE_RESULT"; save; return 1;
+   }
    FC=0; RC=0; log STATE=secondary; refresh_dns
   fi
  else
   FC=0; if [ "$POK" = 1 ]; then RC=$((RC+1)); else RC=0; fi
   if [ "$RC" -ge "$REC" ]; then
-   MPTCP_PAUSED_FAILOVER_APPLY=1 "$ROUTE" --apply RESTORE "$PDEV" "$PGW" "$PMET" "$SDEV" "$SGW" "$SMET" "$URL" "$PROBE_IP_PRIMARY" "$PROBE_IP_SECONDARY" || { log ERROR=restore_transaction; save; return 1; }
+   ROUTE_RESULT="$(MPTCP_PAUSED_FAILOVER_APPLY=1 "$ROUTE" --apply RESTORE "$PDEV" "$PGW" "$PMET" "$SDEV" "$SGW" "$SMET" "$URL" "$PROBE_IP_PRIMARY" "$PROBE_IP_SECONDARY" 2>&1)" || {
+    ROUTE_RC=$?; log "ERROR=restore_transaction rc=$ROUTE_RC detail=$ROUTE_RESULT"; save; return 1;
+   }
    FC=0; RC=0; log STATE=primary; refresh_dns
   fi
  fi
