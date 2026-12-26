@@ -22,10 +22,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=54bd5ee&status=success" --jq '.workflow_runs[] | select(.run_number == 89 and .head_branch == "feat/luci-paused-diagnostics" and (.head_sha | startswith("54bd5ee"))) | .id')
-          [[ "$id" =~ ^[0-9]+$ ]]
+          sha=54bd5eecfefd5ab67325e8ed12cc0e703510623c
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&status=success" | jq -er --arg sha "$sha" '[.workflow_runs[] | select(.run_number == 89 and .head_branch == "feat/luci-paused-diagnostics" and .head_sha == $sha) | .id] | if length == 1 then .[0] else error("Expected exactly one successful build #89 for the full commit SHA") end')
+          echo "Verified build #89: run ID $id"
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n mptcp-suite-apks-x86_64 -D "$RUNNER_TEMP/apks"
-          test -f "$RUNNER_TEMP/apks/x86_64/action/luci-app-mptcp-suite-0.1-r3.apk"
+          test -f "$RUNNER_TEMP/apks/x86_64/action/luci-app-mptcp-suite-0.1-r3.apk" || { echo 'Expected LuCI 0.1-r3 APK missing from build artifact' >&2; exit 1; }
       - name: Install packages and test LuCI in disposable VM
         run: |
           set -euo pipefail
