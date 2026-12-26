@@ -1,46 +1,116 @@
-name: OpenWrt VM boot smoke test
+name: OpenWrt LuCI VM test
 'on':
   push:
     branches: ['feat/luci-paused-diagnostics']
     paths: ['.github/workflows/test-openwrt-vm.yml']
-permissions: {}
+permissions:
+  actions: read
 jobs:
-  boot:
+  luci:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
-      - name: Install QEMU
+      - name: Install VM and browser tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86
-      - name: Boot OpenWrt and check SSH readiness
-        shell: bash
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 parted e2fsprogs
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install playwright==1.56.0
+          "$RUNNER_TEMP/browser/bin/playwright" install --with-deps chromium
+      - name: Fetch APKs from verified build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=54bd5ee&status=success" --jq '.workflow_runs[] | select(.run_number == 89 and .head_branch == "feat/luci-paused-diagnostics" and (.head_sha | startswith("54bd5ee"))) | .id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh run download "$id" -R "$GITHUB_REPOSITORY" -n mptcp-suite-apks-x86_64 -D "$RUNNER_TEMP/apks"
+          test -f "$RUNNER_TEMP/apks/x86_64/action/luci-app-mptcp-suite-0.1-r3.apk"
+      - name: Install packages and test LuCI in disposable VM
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           image=openwrt-25.12.5-x86-64-generic-ext4-combined.img.gz
-          curl -fsS --retry 3 --max-time 120 -o "$image" "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/$image"
+          curl -fsS --retry 3 --max-time 120 -O "https://<scrubbed-url-domain>/releases/25.12.5/targets/x86/64/$image"
           printf '%s  %s\n' 23e2538e8ab0eb52dfed1c65d608ecdb71ffd432dd54885da138ae67cd9e4461 "$image" | sha256sum -c -
           gzip -d "$image"
-          qemu-system-x86_64 -accel tcg -m 768 -display none -monitor none \
-            -serial file:openwrt-serial.log -no-reboot \
-            -drive "file=${image%.gz},format=raw,if=ide" \
-            -nic 'user,model=e1000,net=192.168.1.0/24,host=192.168.1.2,hostfwd=tcp:127.0.0.1:2222-192.168.1.1:22' \
-            >qemu.log 2>&1 &
-          pid=$!
+          disk=${image%.gz}
+          truncate -s 1G "$disk"
+          sudo parted -s "$disk" resizepart 2 100%
+          loop=$(sudo losetup --find --show --partscan "$disk")
+          mkdir vm-root
+          pid=
           cleanup() {
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            tail -n 100 openwrt-serial.log qemu.log 2>/dev/null || true
+            if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+            if mountpoint -q vm-root; then sudo umount vm-root; fi
+            if [ -n "$loop" ]; then sudo losetup -d "$loop"; fi
+            tail -n 60 openwrt-serial.log qemu.log 2>/dev/null || true
           }
           trap cleanup EXIT
+          sudo udevadm settle
+          sudo resize2fs "${loop}p2"
+          ssh-keygen -q -t ed25519 -N '' -f vm-key
+          sudo mount "${loop}p2" vm-root
+          sudo install -D -m 600 vm-key.pub vm-root/etc/dropbear/authorized_keys
+          sudo install -D -m 644 /dev/null vm-root/etc/mptcp-suite/paused
+          sudo umount vm-root
+          sudo losetup -d "$loop"
+          loop=
+          qemu-system-x86_64 -accel tcg -m 1024 -display none -monitor none -no-reboot \
+            -serial file:openwrt-serial.log -drive "file=$disk,format=raw,if=ide" \
+            -nic 'user,model=e1000,net=192.168.1.0/24,host=192.168.1.2,hostfwd=tcp:127.0.0.1:2222-192.168.1.1:22,hostfwd=tcp:127.0.0.1:8080-192.168.1.1:80' \
+            -nic 'user,model=e1000,net=10.0.2.0/24' >qemu.log 2>&1 &
+          pid=$!
           for attempt in {1..40}; do
             kill -0 "$pid"
-            if ssh-keyscan -T 2 -p 2222 127.0.0.1 >vm-hostkeys 2>/dev/null && test -s vm-hostkeys; then
-              echo OPENWRT_VM_BOOT_OK
-              exit 0
-            fi
+            if ssh-keyscan -T 2 -p 2222 127.0.0.1 >vm-hostkeys 2>/dev/null && test -s vm-hostkeys; then break; fi
             sleep 3
           done
-          echo 'OpenWrt SSH did not become reachable' >&2
-          exit 1
+          test -s vm-hostkeys
+          sshopts=(-i "$PWD/vm-key" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$PWD/vm-hostkeys")
+          vm() { ssh "${sshopts[@]}" -p 2222 root@127.0.0.1 "$@"; }
+          vm 'test -f /etc/mptcp-suite/paused && mkdir -p /tmp/suite-ci'
+          scp -O "${sshopts[@]}" -P 2222 apks/x86_64/action/*.apk root@127.0.0.1:/tmp/suite-ci/
+          vm 'set -e; apk update; apk add --allow-untrusted /tmp/suite-ci/*.apk; apk list -I luci-app-mptcp-suite | grep -q "0.1-r3"; test -f /etc/mptcp-suite/paused'
+          echo VM_APK_INSTALL_OK
+          export VM_PASSWORD=$(openssl rand -hex 16)
+          echo "::add-mask::$VM_PASSWORD"
+          printf 'root:%s\nroot:%s\n' "$VM_PASSWORD" "$VM_PASSWORD" | sed 's/^root://' | vm passwd
+          vm 'set -e; /etc/init.d/xray-dns stop; uci add_list dhcp.@dnsmasq[0].address="/example.com/192.0.2.10"; uci add_list dhcp.@dnsmasq[0].server="/pangleglobal.com/"; uci commit dhcp; /etc/init.d/dnsmasq restart; /etc/init.d/rpcd restart; /etc/init.d/uhttpd restart'
+          export VM_RESTRICTED_SESSION=$(vm "ubus call session create '{\"timeout\":300}'" | jq -er .ubus_rpc_session)
+          echo "::add-mask::$VM_RESTRICTED_SESSION"
+          "$RUNNER_TEMP/browser/bin/python" - <<'PY'
+          import json, os, urllib.request
+          from playwright.sync_api import sync_playwright, expect
+
+          base = 'http://<scrubbed-url-domain>'
+          anon = '0' * 32
+          def rpc(sid, obj, method, args):
+              data = json.dumps(dict(jsonrpc='2.0', id=1, method='call', params=[sid, obj, method, args])).encode()
+              req = urllib.request.Request(base + '/ubus', data, {'Content-Type': 'application/json'})
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  return json.load(response)
+
+          obj = 'mptcp-paused-diagnostics'
+          sid = rpc(anon, 'session', 'login', dict(username='root', password=os.environ['VM_PASSWORD']))['result'][1]['ubus_rpc_session']
+          assert rpc(sid, obj, 'status', {})['result'][1]['mode'] == 'paused'
+          for method in ('status', 'dns'):
+              denied = rpc(os.environ['VM_RESTRICTED_SESSION'], obj, method, {})
+              assert denied.get('error', {}).get('code') == -32002 or denied.get('result') == [6], denied
+          print('VM_RPC_ACL_OK', flush=True)
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto(base + '/cgi-bin/luci/admin/status/mptcp-suite/diagnostics', timeout=30000)
+              page.locator('input[name=luci_username]').fill('root')
+              field = page.locator('input[name=luci_password]')
+              field.fill(os.environ['VM_PASSWORD'])
+              field.press('Enter')
+              expect(page.get_by_role('heading', name='Diagnostik Mode Jeda')).to_be_visible(timeout=30000)
+              expect(page.get_by_text('Jeda', exact=True)).to_be_visible(timeout=10000)
+              print('VM_LUCI_VIEW_OK', flush=True)
+              page.get_by_role('button', name='Uji DNS lokal').click()
+              expect(page.locator('[aria-live=polite]').filter(has_text='example.com: Mendapat alamat IP; pangleglobal.com: NXDOMAIN')).to_be_visible(timeout=20000)
+              print('VM_LUCI_DNS_FIXTURE_OK', flush=True)
+          PY
