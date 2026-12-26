@@ -89,6 +89,7 @@ jobs:
           fi
           vm 'set -e; apk update; apk add --allow-untrusted /tmp/suite-ci/*.apk; apk list -I luci-app-mptcp-suite | grep -q "0.1-r3"; test -f /etc/mptcp-suite/paused'
           echo VM_APK_INSTALL_OK
+          vm 'set -e; apk add coreutils-timeout; command -v timeout'
           export VM_PASSWORD=$(openssl rand -hex 16)
           echo "::add-mask::$VM_PASSWORD"
           printf 'root:%s\nroot:%s\n' "$VM_PASSWORD" "$VM_PASSWORD" | sed 's/^root://' | vm passwd
