@@ -127,6 +127,14 @@ jobs:
               expect(page.get_by_text('Jeda', exact=True)).to_be_visible(timeout=10000)
               print('VM_LUCI_VIEW_OK', flush=True)
               page.get_by_role('button', name='Uji DNS lokal').click()
-              expect(page.locator('[aria-live=polite]').filter(has_text='example.com: Mendapat alamat IP; pangleglobal.com: NXDOMAIN')).to_be_visible(timeout=20000)
+              try:
+                  expect(page.locator('[aria-live=polite]').filter(has_text='example.com: Mendapat alamat IP; pangleglobal.com: NXDOMAIN')).to_be_visible(timeout=20000)
+              except AssertionError:
+                  print('VM_DNS_UI:', page.locator('[aria-live=polite]').all_text_contents(), flush=True)
+                  try:
+                      print('VM_DNS_RPC:', rpc(sid, obj, 'dns', {}), flush=True)
+                  except (OSError, ValueError) as error:
+                      print('VM_DNS_RPC_ERROR:', error, flush=True)
+                  raise
               print('VM_LUCI_DNS_FIXTURE_OK', flush=True)
           PY
