@@ -1,55 +1,63 @@
 # MPTCP Suite Universal
 
-Modular OpenWrt LuCI and backend tooling for managing MultiPath TCP (MPTCP) multi-WAN bonding, safe-by-default Paused/Direct fallback routing with failover monitoring, per-client traffic policies, and dual-profile Xray transparent proxy workflows.
+OpenWrt LuCI and backend tooling for direct multi-WAN failover, destination-based IPv4 traffic policies, and optional Multipath TCP (MPTCP) bonding through Xray.
 
-## Architecture Overview
+## Operating modes
 
-MPTCP Suite separates control-plane state, routing transactions, client traffic classification, and proxy profiles across five independent OpenWrt packages with zero device-specific interface or credential hardcoding:
+- **Paused / Direct:** The `/etc/mptcp-suite/paused` marker indicates that the suite is paused. Direct routing and failover do not require a remote MPTCP server. Kernel MPTCP support does not mean the tunnel is active.
+- **Active MPTCP:** The suite allocates routing resources, configures MPTCP endpoints, and uses Xray profiles and TPROXY to divert selected traffic. Active bonding requires a reachable, compatible MPTCP-enabled server and Xray endpoint. Keep the suite paused if the server is unavailable.
 
-- **Paused / Direct Mode (Safe Default):** Installed with `/etc/mptcp-suite/paused` present and `mptcp_suite.routing.applied='0'`. Client policy marks (`0x102`) route through table `101` while `mptcp-paused-failover` monitors primary and secondary WAN gateways and refreshes DNS on failover.
-- **Active MPTCP Mode (Bonding):** Dynamically allocates routing tables (`11001`-`11003`), fwmarks, rule priorities (`104`-`106`), and TPROXY ports (`12000`-`12002`), configures `ip mptcp` endpoints, validates the `mptcp_tproxy` nftables table, and routes clients across `main` and `limited` Xray profiles.
+### Traffic policy and failover in Paused / Direct mode
+
+Enabled `wwan` rules match LAN traffic by destination IPv4 address or range, including destinations populated from configured domains via the router's DNS policy. Matching traffic uses the `wwan` policy (default mark `0x102`, table `101`). Unmatched traffic follows system routing, typically the primary WAN. These rules match destinations, not individual client identities.
+
+When the primary WAN fails, the monitor can switch the main default route to the healthy secondary WAN. When `wwan` fails, marked traffic can move to the healthy primary WAN. When service returns, the monitor attempts to restore the original split without rewriting the manual traffic policy.
+
+Routing package release `0.1-r2` prefers `ip-full` for paused failover. The monitor can probe the primary WAN from its source address after checking the expected interface and gateway. When both WAN defaults are present in the policy table, it checks the effective marked route instead of treating the presence of the `wwan` route as proof of recovery.
+
+Field checks on OpenWrt 25.12.5 x86/64 verified route selection and restoration during primary-WAN internet loss with carrier up and during a secondary interface down/up cycle. Secondary-WAN internet loss with the Wi-Fi link still up was not verified. Route lookups do not prove client connectivity. Verify new client connections separately; existing sessions may drop when the egress WAN changes.
 
 ## Packages
 
-- `mptcp-suite-core`: Core UCI state (`/etc/config/mptcp_suite`), dynamic WAN/gateway detection, and resource allocator (`allocate`, `allocate-apply`, `detect`, `main-gateway`, `apply-limits`).
-- `mptcp-suite-routing`: Transactional routing and failover execution (`routing-*`, `failover-*`) plus paused-mode health monitor (`mptcp-paused-failover`).
-- `mptcp-suite-traffic`: Per-client traffic policy engine (`traffic-policy-*`), nftables mark generation, and LuCI policy management view.
-- `mptcp-suite-dual-xray`: Secondary bandwidth-limited Xray service (`xray-5mbps`), DNS adblock/fallback service (`xray-dns`), geodata updater, and RPC handlers.
-- `luci-app-mptcp-suite`: Tunnel lifecycle commands (`mptcp-activate`, `mptcp-direct-restore`, `mptcp-boot-restore`), endpoint daemon, Xray profile builder/runtime, backup/restore RPCs, and LuCI web interface.
+- `mptcp-suite-core`: UCI state, WAN and gateway detection, resource allocation, and MPTCP limits.
+- `mptcp-suite-routing`: Routing transactions, rollback, and the paused-mode failover monitor.
+- `mptcp-suite-traffic`: Destination-based IPv4 policy generation, nftables classification, and LuCI policy management.
+- `mptcp-suite-dual-xray`: Secondary rate-limited Xray service, Xray DNS service, geodata updater, and RPC handlers.
+- `luci-app-mptcp-suite`: LuCI interface, activation and direct restore, endpoint daemon, Xray profiles, and backup/restore RPCs.
 
 ## Prerequisites
 
-- **Router OS:** OpenWrt `25.12.x` using `apk` package manager and `nftables`.
-- **Kernel Support:** Linux kernel built with `CONFIG_MPTCP=y` and `mptcpize` / `ip mptcp` netlink support for multi-WAN subflow bonding.
-- **Remote Server (for Active MPTCP Bonding):** True bandwidth aggregation requires an MPTCP-enabled remote VPS/server running an Xray VLESS/Reality inbound endpoint. Without a remote MPTCP server, the suite can still operate in Paused/Direct mode for multi-WAN failover and policy routing.
+- **Router OS:** OpenWrt 25.12.x with `apk` and `nftables`. The GitHub Actions APK build targets x86/64 using the OpenWrt 25.12.5 SDK. Use packages appropriate for your target.
+- **Direct failover:** Configure two WANs with usable gateways and metrics, and enable paused-mode failover. The routing package depends on `ip-full`.
+- **Active bonding only:** MPTCP-capable router kernel and tooling, plus a reachable MPTCP-enabled server with compatible Xray VLESS/Reality settings.
 
-## Installation on OpenWrt 25.12.x
+## APK installation and upgrades
 
-Download the `mptcp-suite-apks-x86_64` artifact (containing the five `action/*.apk` packages) from GitHub Actions, transfer them to `/tmp/mptcp-apk/` on your router, and install:
+### Fresh installation
 
-    apk add --allow-untrusted /tmp/mptcp-apk/*.apk
-    rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/*
-    /etc/init.d/rpcd reload
-    /etc/init.d/uhttpd reload
+Download `mptcp-suite-apks-x86_64` from a successful **Build OpenWrt APK** run for the intended commit. Extract and verify the artifact, then transfer the five suite APKs to an otherwise empty `/tmp/mptcp-apk/` on the router. From a LAN session or local console, install only APKs from a build you trust:
 
-Existing local UCI files (`/etc/config/mptcp_suite`, `/etc/config/traffic_policy`, `/etc/config/mptcp_profiles`) and `/etc/xray-dns/config.json` are preserved during upgrades; package defaults are saved alongside as `*.apk-new`.
+```sh
+apk add --allow-untrusted /tmp/mptcp-apk/*.apk
+```
 
-## First-Time Setup Workflow
+`--allow-untrusted` permits installation of APKs that are not signed by a trusted package key. Use it only for artifacts you have verified and trust.
 
-1. Open **LuCI -> MPTCP Suite** and run WAN/gateway detection to bind `primary_wan` and `secondary_wan` in `/etc/config/mptcp_suite`.
-2. Configure your primary (`main`) and optional secondary (`limited`) Xray server profiles in **Xray Profiles**.
-3. Assign LAN client rules (`default`, `wan1`, or `wwan` policy targets) in **Traffic Policy**.
-4. Verify Paused/Direct failover stability before enabling **Active MPTCP** bonding.
+### Upgrade an existing installation
 
-## Language & Contract Standards
+For the paused failover fix alone, select the `mptcp-suite-routing` APK at release `0.1-r2` from the successful build that contains the fix. Do not reinstall all five packages just to update routing. Back up UCI settings and local Xray/DNS configuration, keep a rollback copy, and use a LAN session or local console. Upgrades can overwrite manually patched scripts and affect running services. Check the configuration after installation rather than assuming every local file was preserved.
 
-- **LuCI User Interface:** Neutral Indonesian labels (including standard spelling such as `Draf`).
-- **Code, RPC & Documentation:** US English for source identifiers, RPC object/method names, JSON keys, tests, and technical documentation.
+Keep the suite paused during the upgrade. After installation, verify the paused marker and monitor, then check the normal default route and the route for marked traffic. Do not activate MPTCP to verify a routing-only update.
 
-## Running Tests
+## First-time setup
 
-    PASS=0; FAIL=0
-    for t in tests/test-*.sh; do
-      sh "$t" >/dev/null 2>&1 && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAILED: $t"; }
-    done
-    echo "TEST_SUMMARY: pass=$PASS fail=$FAIL"
+1. In **LuCI > MPTCP Suite**, detect and verify the primary and secondary WANs and gateways.
+2. In **Traffic Policy**, configure IPv4 destinations or domains that should use `wwan`.
+3. Verify new LAN client connections and check failover and recovery in Paused / Direct mode before relying on it.
+4. Configure Xray server profiles only if you intend to use Active MPTCP. Validate server availability before activation.
+
+## Language and tests
+
+LuCI labels use Indonesian. Source identifiers, RPC contracts, tests, and technical documentation use US English.
+
+Run the full test suite through GitHub Actions or in an isolated development environment, not on a production router. Use mocks for routing and service operations. A passing mock test does not replace a controlled LAN-side connectivity test.
