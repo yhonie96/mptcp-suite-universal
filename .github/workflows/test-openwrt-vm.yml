@@ -72,20 +72,21 @@ jobs:
           vm() { ssh "${sshopts[@]}" -p 2222 root@127.0.0.1 "$@"; }
           vm 'test -f /etc/mptcp-suite/paused && mkdir -p /tmp/suite-ci'
           scp -O "${sshopts[@]}" -P 2222 apks/x86_64/action/*.apk root@127.0.0.1:/tmp/suite-ci/
-          vm 'set -e
-            ip -4 route replace default via 192.168.1.2 dev br-lan
-            uci add_list dhcp.@dnsmasq[0].server=192.168.1.3
-            /etc/init.d/dnsmasq restart
-            for attempt in 1 2 3 4 5; do
-              if timeout 5 nslookup downloads.openwrt.org 127.0.0.1; then
-                echo VM_DNS_READY
-                exit 0
-              fi
-              sleep 2
-            done
-            /etc/init.d/dnsmasq status || true
-            logread -e dnsmasq | tail -n 30
-            exit 1'
+          vm 'set -e; ip -4 route replace default via 192.168.1.2 dev br-lan; uci add_list dhcp.@dnsmasq[0].server=192.168.1.3; /etc/init.d/dnsmasq restart'
+          dns_ready=0
+          for attempt in 1 2 3 4 5; do
+            if timeout 8s ssh "${sshopts[@]}" -p 2222 root@127.0.0.1 \
+              'nslookup downloads.openwrt.org 127.0.0.1'; then
+              echo VM_DNS_READY
+              dns_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$dns_ready" -ne 1 ]; then
+            vm '/etc/init.d/dnsmasq status; logread -e dnsmasq | tail -n 30'
+            exit 1
+          fi
           vm 'set -e; apk update; apk add --allow-untrusted /tmp/suite-ci/*.apk; apk list -I luci-app-mptcp-suite | grep -q "0.1-r3"; test -f /etc/mptcp-suite/paused'
           echo VM_APK_INSTALL_OK
           export VM_PASSWORD=$(openssl rand -hex 16)
