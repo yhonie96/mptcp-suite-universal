@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-mptcp-suite
 PKG_VERSION:=0.1
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKGARCH:=all
 
 include $(INCLUDE_DIR)/package.mk
@@ -24,6 +24,7 @@ endef
 
 define Package/luci-app-mptcp-suite/install
 	$(CP) ./files/* $(1)/
+	chmod 755 $(1)/usr/libexec/rpcd/mptcp-paused-diagnostics
 	chmod 600 $(1)/etc/config/mptcp_profiles
 endef
 
