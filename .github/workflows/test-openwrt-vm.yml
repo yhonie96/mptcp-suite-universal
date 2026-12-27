@@ -132,7 +132,11 @@ jobs:
               expect(page.get_by_role('heading', name='Diagnostik Mode Jeda')).to_be_visible(timeout=30000)
               expect(page.get_by_text('Jeda', exact=True)).to_be_visible(timeout=10000)
               print('VM_DIAGNOSTICS_ONLY_VIEW_OK', flush=True)
-              page.get_by_role('button', name='Uji DNS lokal').click()
+              try:
+                  page.get_by_role('button', name='Uji DNS lokal').click()
+              except Exception:
+                  print('VM_LUCI_MODAL:', page.locator('#modal_overlay').all_text_contents(), flush=True)
+                  raise
               try:
                   expect(page.locator('[aria-live=polite]').filter(has_text='example.com: Mendapat alamat IP; pangleglobal.com: ' + os.environ['EXPECTED_DNS'])).to_be_visible(timeout=20000)
               except AssertionError:
