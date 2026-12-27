@@ -20,7 +20,9 @@ status() {
     monitor="$(ubus call service list '{"name":"mptcp-paused-failover"}' 2>/dev/null |
         jq -r 'if type != "object" then "unknown" elif any(.["mptcp-paused-failover"].instances[]?; .running == true) then "running" else "not_running" end')"
     event="$(logread -e mptcp-paused-failover 2>/dev/null |
-        awk '/mptcp-paused-failover(\[[0-9]+\])?: STATE=(primary|secondary)[[:space:]]*$/ { last=$0 } END { if (last != "") print last }')"
+        awk '/[[:space:]]mptcp-paused-failover(\[[0-9]+\])?: STATE=primary[[:space:]]*$/ { last="primary" }
+             /[[:space:]]mptcp-paused-failover(\[[0-9]+\])?: STATE=secondary[[:space:]]*$/ { last="secondary" }
+             END { if (last != "") print last }')"
     jq -n --arg mode "$mode" --arg monitor "${monitor:-unknown}" \
         --arg plain "$(route)" --arg marked "$(route mark 0x102)" \
         --arg primary "$(carrier primary)" --arg secondary "$(carrier secondary)" \
@@ -28,13 +30,21 @@ status() {
 }
 dns_probe() {
     answer="$(timeout 3 nslookup "$1" 127.0.0.1 2>&1)"
-    if printf '%s\n' "$answer" | grep -q 'NXDOMAIN'; then
-        printf nxdomain
-    elif printf '%s\n' "$answer" | awk '/^Name:[[:space:]]/ { name=1 } name && /^Address([[:space:]][0-9]+)?:[[:space:]]/ { found=1 } END {exit !found}'; then
-        printf resolved
-    else
-        printf inconclusive
-    fi
+    printf '%s\n' "$answer" | awk '
+        /^Name:[[:space:]]/ { name=1 }
+        name && /^Address([[:space:]][0-9]+)?:[[:space:]]/ {
+            ip=$NF
+            if (ip == "0.0.0.0" || ip == "::" || ip == "::1" || ip ~ /^127\./) sink=1
+            else resolved=1
+        }
+        /NXDOMAIN/ { nx=1 }
+        END {
+            if (resolved && sink) print "inconclusive"
+            else if (resolved) print "resolved"
+            else if (sink) print "sinkhole"
+            else if (nx) print "nxdomain"
+            else print "inconclusive"
+        }'
 }
 dns() {
     normal=unavailable; blocked=unavailable

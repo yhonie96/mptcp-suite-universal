@@ -2,8 +2,8 @@
 "require view";
 "require rpc";
 
-var readStatus = rpc.declare({ object: 'mptcp-paused-diagnostics', method: 'status' });
-var testDns = rpc.declare({ object: 'mptcp-paused-diagnostics', method: 'dns' });
+var readStatus = rpc.declare({ object: 'mptcp-paused-diagnostics', method: 'status', reject: true });
+var testDns = rpc.declare({ object: 'mptcp-paused-diagnostics', method: 'dns', reject: true });
 
 return view.extend({
     handleSave: null,
@@ -20,6 +20,7 @@ return view.extend({
             paused: _('Jeda'), not_paused: _('Penanda jeda tidak ada'),
             running: _('Berjalan'), not_running: _('Tidak berjalan'),
             resolved: _('Mendapat alamat IP'), nxdomain: 'NXDOMAIN',
+            sinkhole: _('Alamat sinkhole terdeteksi'),
             inconclusive: _('Tidak dapat disimpulkan'), unavailable: unknown
         };
         var result = E('p', { 'aria-live': 'polite' }, _('Belum diuji'));
@@ -43,18 +44,18 @@ return view.extend({
             [_('Link WAN cadangan'), s.secondary],
             [_('Rute biasa ke 8.8.8.8'), s.plain],
             [_('Rute mark 0x102 ke 8.8.8.8'), s.marked],
-            [_('Perpindahan rute utama terakhir di log'), s.event]
+            [_('Status failover terakhir di log'), s.event === 'primary' ? _('Utama') : s.event === 'secondary' ? _('Cadangan') : unknown]
         ];
         return E('div', {}, [
             E('h2', {}, _('Diagnostik Mode Jeda')),
-            E('p', {}, _('Status link dan lookup rute tidak membuktikan akses internet. Muat ulang halaman untuk mengambil status terbaru.')),
+            E('p', {}, _('Status link dan lookup rute tidak membuktikan akses internet. Nilai dibaca terpisah dan dapat berbeda saat perpindahan rute. Muat ulang halaman untuk mengambil status terbaru.')),
             data ? '' : E('p', {}, _('Status router gagal dibaca.')),
             E('dl', {}, rows.reduce(function(nodes, row) {
-                nodes.push(E('dt', {}, row[0]), E('dd', {}, row[1] || unknown));
+                nodes.push(E('dt', {}, row[0]), E('dd', {}, document.createTextNode(typeof row[1] === 'string' && row[1] ? row[1] : unknown)));
                 return nodes;
             }, [])),
             E('h3', {}, _('DNS dan adblock')),
-            E('p', {}, _('Uji ini memakai DNS lokal router, bukan resolver setiap klien.')),
+            E('p', {}, _('Uji ini memakai DNS lokal router, bukan resolver setiap klien. Alamat sinkhole hanya dikenali untuk alamat nol atau loopback.')),
             button, result
         ]);
     }
