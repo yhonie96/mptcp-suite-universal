@@ -1,0 +1,13 @@
+{
+  "admin/status/mptcp-paused-diagnostics": {
+    "title": "Diagnostik Mode Jeda",
+    "order": 20,
+    "action": {
+      "type": "view",
+      "path": "status/mptcp-paused-diagnostics"
+    },
+    "depends": {
+      "acl": ["mptcp-paused-diagnostics"]
+    }
+  }
+}

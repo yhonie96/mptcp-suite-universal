@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-mptcp-suite
 PKG_VERSION:=0.1
-PKG_RELEASE:=2
+PKG_RELEASE:=5
 PKGARCH:=all
 
 include $(INCLUDE_DIR)/package.mk
@@ -12,7 +12,7 @@ define Package/luci-app-mptcp-suite
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=MPTCP Suite
-  DEPENDS:=+mptcp-suite-core +mptcp-suite-routing +mptcp-suite-traffic +xray-core +jq +curl +rpcd +luci-base +ucode +uci +ip-full +nftables-json +jsonfilter
+  DEPENDS:=+mptcp-suite-core +mptcp-suite-routing +mptcp-suite-traffic +xray-core +jq +curl +rpcd +luci-base +ucode +uci +ip-full +nftables-json +jsonfilter +coreutils-timeout
 endef
 
 define Package/luci-app-mptcp-suite/conffiles
@@ -24,6 +24,7 @@ endef
 
 define Package/luci-app-mptcp-suite/install
 	$(CP) ./files/* $(1)/
+	chmod 755 $(1)/usr/libexec/rpcd/mptcp-paused-diagnostics
 	chmod 600 $(1)/etc/config/mptcp_profiles
 endef
 

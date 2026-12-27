@@ -1,0 +1,13 @@
+{
+  "mptcp-paused-diagnostics": {
+    "description": "Read paused routing diagnostics and run fixed local DNS checks",
+    "read": {
+      "ubus": {
+        "mptcp-paused-diagnostics": [
+          "status",
+          "dns"
+        ]
+      }
+    }
+  }
+}

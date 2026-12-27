@@ -1,0 +1,62 @@
+#!/bin/sh
+# RPC accepts no user-controlled command arguments or targets.
+export LC_ALL=C
+route() {
+    /usr/libexec/ip-full -4 route get 8.8.8.8 "$@" 2>/dev/null |
+        awk 'NR==1 { print; exit }'
+}
+carrier() {
+    iface="$(uci -q get "mptcp_suite.failover.${1}_interface")"
+    [ -n "$iface" ] || iface="$(uci -q get "mptcp_suite.core.${1}_wan")"
+    dev="$(uci -q get "network.$iface.device")"
+    case "$dev" in ''|.|..|*[!a-zA-Z0-9_.:-]*) printf unknown; return;; esac
+    link="$(cat "/sys/class/net/$dev/carrier" 2>/dev/null)"
+    case "$link" in 1) link=up;; 0) link=down;; *) link=unknown;; esac
+    printf '%s: %s' "$dev" "$link"
+}
+status() {
+    mode=not_paused
+    [ ! -e /etc/mptcp-suite/paused ] || mode=paused
+    monitor="$(ubus call service list '{"name":"mptcp-paused-failover"}' 2>/dev/null |
+        jq -r 'if type != "object" then "unknown" elif any(.["mptcp-paused-failover"].instances[]?; .running == true) then "running" else "not_running" end')"
+    event="$(logread -e mptcp-paused-failover 2>/dev/null |
+        awk '/[[:space:]]mptcp-paused-failover(\[[0-9]+\])?: STATE=primary[[:space:]]*$/ { last="primary" }
+             /[[:space:]]mptcp-paused-failover(\[[0-9]+\])?: STATE=secondary[[:space:]]*$/ { last="secondary" }
+             END { if (last != "") print last }')"
+    jq -n --arg mode "$mode" --arg monitor "${monitor:-unknown}" \
+        --arg plain "$(route)" --arg marked "$(route mark 0x102)" \
+        --arg primary "$(carrier primary)" --arg secondary "$(carrier secondary)" \
+        --arg event "$event" '$ARGS.named'
+}
+dns_probe() {
+    answer="$(timeout 3 nslookup "$1" 127.0.0.1 2>&1)"
+    printf '%s\n' "$answer" | awk '
+        /^Name:[[:space:]]/ { name=1 }
+        name && /^Address([[:space:]][0-9]+)?:[[:space:]]/ {
+            ip=$NF
+            if (ip == "0.0.0.0" || ip == "::" || ip == "::1" || ip ~ /^127\./) sink=1
+            else resolved=1
+        }
+        /NXDOMAIN/ { nx=1 }
+        END {
+            if (resolved && sink) print "inconclusive"
+            else if (resolved) print "resolved"
+            else if (sink) print "sinkhole"
+            else if (nx) print "nxdomain"
+            else print "inconclusive"
+        }'
+}
+dns() {
+    normal=unavailable; blocked=unavailable
+    if command -v timeout >/dev/null && command -v nslookup >/dev/null; then
+        normal="$(dns_probe example.com)"
+        blocked="$(dns_probe pangleglobal.com)"
+    fi
+    jq -n --arg normal "$normal" --arg blocked "$blocked" '$ARGS.named'
+}
+case "$1:$2" in
+    list:) echo '{"status":{},"dns":{}}';;
+    call:status) status;;
+    call:dns) dns;;
+    *) exit 1;;
+esac
