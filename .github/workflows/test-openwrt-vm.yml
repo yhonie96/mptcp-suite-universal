@@ -22,17 +22,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=54bd5eecfefd5ab67325e8ed12cc0e703510623c
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&status=success" | jq -er --arg sha "$sha" '[.workflow_runs[] | select(.run_number == 89 and .head_branch == "feat/luci-paused-diagnostics" and .head_sha == $sha) | .id] | if length == 1 then .[0] else error("Expected exactly one successful build #89 for the full commit SHA") end')
-          echo "Verified build #89: run ID $id"
+          sha=0e6df2b0004d3dee56a2cc4a56874ac771a33b0a
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&status=success" | jq -er --arg sha "$sha" '[.workflow_runs[] | select(.run_number == 90 and .head_branch == "feat/luci-paused-diagnostics" and .head_sha == $sha) | .id] | if length == 1 then .[0] else error("Expected exactly one successful build #90 for the full commit SHA") end')
+          echo "Verified build #90: run ID $id"
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n mptcp-suite-apks-x86_64 -D "$RUNNER_TEMP/apks"
-          test -f "$RUNNER_TEMP/apks/x86_64/action/luci-app-mptcp-suite-0.1-r3.apk" || { echo 'Expected LuCI 0.1-r3 APK missing from build artifact' >&2; exit 1; }
+          test -f "$RUNNER_TEMP/apks/x86_64/action/luci-app-mptcp-suite-0.1-r4.apk" || { echo 'Expected LuCI 0.1-r4 APK missing from build artifact' >&2; exit 1; }
+          if find "$RUNNER_TEMP/apks" -name 'coreutils-timeout-*.apk' | grep -q .; then
+            echo 'Unexpected coreutils-timeout APK in the test artifact' >&2
+            exit 1
+          fi
       - name: Install packages and test LuCI in disposable VM
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           image=openwrt-25.12.5-x86-64-generic-ext4-combined.img.gz
-          curl -fsS --retry 3 --max-time 120 -O "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/$image"
+          curl -fsS --retry 3 --max-time 120 -O "https://<scrubbed-url-domain>/releases/25.12.5/targets/x86/64/$image"
           printf '%s  %s\n' 23e2538e8ab0eb52dfed1c65d608ecdb71ffd432dd54885da138ae67cd9e4461 "$image" | sha256sum -c -
           gzip -d "$image"
           disk=${image%.gz}
@@ -87,9 +91,10 @@ jobs:
             vm '/etc/init.d/dnsmasq status; logread -e dnsmasq | tail -n 30'
             exit 1
           fi
-          vm 'set -e; apk update; apk add --allow-untrusted /tmp/suite-ci/*.apk; apk list -I luci-app-mptcp-suite | grep -q "0.1-r3"; test -f /etc/mptcp-suite/paused'
+          vm 'set -e; if command -v timeout >/dev/null 2>&1; then echo "Unexpected timeout in base image" >&2; exit 1; fi; apk update; apk add --allow-untrusted /tmp/suite-ci/*.apk; apk list -I luci-app-mptcp-suite | grep -Fq "0.1-r4"; test -f /etc/mptcp-suite/paused'
           echo VM_APK_INSTALL_OK
-          vm 'set -e; apk add coreutils-timeout; command -v timeout'
+          vm 'set -e; apk info -e coreutils-timeout; command -v timeout'
+          echo VM_TIMEOUT_DEPENDENCY_OK
           export VM_PASSWORD=$(openssl rand -hex 16)
           echo "::add-mask::$VM_PASSWORD"
           printf 'root:%s\nroot:%s\n' "$VM_PASSWORD" "$VM_PASSWORD" | sed 's/^root://' | vm passwd
@@ -100,7 +105,7 @@ jobs:
           import json, os, urllib.request
           from playwright.sync_api import sync_playwright, expect
 
-          base = 'http://127.0.0.1:8080'
+          base = 'http://<scrubbed-url-domain>'
           anon = '0' * 32
           def rpc(sid, obj, method, args):
               data = json.dumps(dict(jsonrpc='2.0', id=1, method='call', params=[sid, obj, method, args])).encode()
