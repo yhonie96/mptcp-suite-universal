@@ -98,7 +98,7 @@ jobs:
           echo "::add-mask::$VM_PASSWORD"
           printf 'root:%s\nroot:%s\n' "$VM_PASSWORD" "$VM_PASSWORD" | sed 's/^root://' | vm passwd
           vm 'set -e; /etc/init.d/xray-dns stop; uci add_list dhcp.@dnsmasq[0].address="/example.com/192.0.2.10"; uci add_list dhcp.@dnsmasq[0].server="/pangleglobal.com/"; uci commit dhcp; /etc/init.d/dnsmasq restart; /etc/init.d/rpcd restart; /etc/init.d/uhttpd restart'
-          vm 'set -e; uci set rpcd.ci_diag=login; uci set rpcd.ci_diag.username=ci_diag; uci set rpcd.ci_diag.password="$(printf "\044p\044root")"; uci add_list rpcd.ci_diag.read=luci-base; uci add_list rpcd.ci_diag.read=mptcp-paused-diagnostics; uci commit rpcd; /etc/init.d/rpcd restart'
+          vm 'set -e; uci set rpcd.ci_diag=login; uci set rpcd.ci_diag.username=ci_diag; uci set rpcd.ci_diag.password="$(printf "\044p\044root")"; uci add_list rpcd.ci_diag.read=luci-base; uci add_list rpcd.ci_diag.read=unauthenticated; uci add_list rpcd.ci_diag.write=luci-base; uci add_list rpcd.ci_diag.read=mptcp-paused-diagnostics; uci commit rpcd; /etc/init.d/rpcd restart'
           export VM_RESTRICTED_SESSION=$(vm "ubus call session create '{\"timeout\":300}'" | jq -er .ubus_rpc_session)
           echo "::add-mask::$VM_RESTRICTED_SESSION"
           cat > vm-browser.py <<'PY'
