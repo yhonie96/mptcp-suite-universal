@@ -126,11 +126,8 @@ jobs:
           test "$1" = list || exit 1
           printf '%s\n' '{"status": {}, "device": {"mac": ""}}'
           RPC_FIXTURE
-          vm 'set -e; echo VM_FIXTURE_CHECK /usr/libexec/rpcd/xray-traffic-rules; if test -e /usr/libexec/rpcd/xray-traffic-rules; then echo VM_FIXTURE_EXISTS /usr/libexec/rpcd/xray-traffic-rules; exit 1; fi; cat > /usr/libexec/rpcd/xray-traffic-rules; chmod 0755 /usr/libexec/rpcd/xray-traffic-rules' <<'RPC_FIXTURE'
-          #!/bin/sh
-          test "$1" = list || exit 1
-          printf '%s\n' '{"status": {}, "save_draft": {"adblock": "", "youtube_tunnel": "", "http_direct": "", "block_quic": "", "tunnel_domains": "", "direct_domains": ""}, "validate_draft": {}, "apply_draft": {}, "discard_draft": {}, "apply_manual": {}}'
-          RPC_FIXTURE
+          vm 'test -x /usr/libexec/rpcd/xray-traffic-rules && sha256sum /usr/libexec/rpcd/xray-traffic-rules'
+          echo VM_XRAY_PACKAGED_PLUGIN_OK
           vm 'set -e; echo VM_FIXTURE_CHECK /usr/libexec/rpcd/youtube-policy; if test -e /usr/libexec/rpcd/youtube-policy; then echo VM_FIXTURE_EXISTS /usr/libexec/rpcd/youtube-policy; exit 1; fi; cat > /usr/libexec/rpcd/youtube-policy; chmod 0755 /usr/libexec/rpcd/youtube-policy' <<'RPC_FIXTURE'
           #!/bin/sh
           test "$1" = list || exit 1
