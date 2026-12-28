@@ -108,6 +108,21 @@ jobs:
           fi
           vm 'set -e; if command -v timeout >/dev/null 2>&1; then echo "Unexpected timeout in base image" >&2; exit 1; fi; apk update; apk add --allow-untrusted /tmp/suite-r2/*.apk; apk list -I luci-app-mptcp-suite | grep -Fq "luci-app-mptcp-suite-0.1-r2 "; test -f /etc/mptcp-suite/paused; echo VM_R2_INSTALLED; uci set mptcp_profiles.ci_upgrade=ci_fixture; uci set mptcp_profiles.ci_upgrade.marker=preserve_me; uci commit mptcp_profiles; sha256sum /etc/config/mptcp_profiles > /tmp/ci-profile.sha256; apk add --allow-untrusted /tmp/suite-ci/luci-app-mptcp-suite-0.1-r5.apk; sha256sum -c /tmp/ci-profile.sha256; echo VM_CONFIG_PRESERVED; apk list -I luci-app-mptcp-suite | grep -Fq "0.1-r5"; test -f /etc/mptcp-suite/paused'
           echo VM_UPGRADE_R2_TO_R5_OK
+          vm 'set -e; test ! -e /usr/libexec/rpcd/netcontrol-profiles; cat > /usr/libexec/rpcd/netcontrol-profiles; chmod 0755 /usr/libexec/rpcd/netcontrol-profiles' <<'RPC_FIXTURE'
+          #!/bin/sh
+          test "$1" = list || exit 1
+          printf '%s\n' '{"status": {}, "device": {"mac": ""}}'
+          RPC_FIXTURE
+          vm 'set -e; test ! -e /usr/libexec/rpcd/xray-traffic-rules; cat > /usr/libexec/rpcd/xray-traffic-rules; chmod 0755 /usr/libexec/rpcd/xray-traffic-rules' <<'RPC_FIXTURE'
+          #!/bin/sh
+          test "$1" = list || exit 1
+          printf '%s\n' '{"status": {}, "save_draft": {"adblock": "", "youtube_tunnel": "", "http_direct": "", "block_quic": "", "tunnel_domains": "", "direct_domains": ""}, "validate_draft": {}, "apply_draft": {}, "discard_draft": {}, "apply_manual": {}}'
+          RPC_FIXTURE
+          vm 'set -e; test ! -e /usr/libexec/rpcd/youtube-policy; cat > /usr/libexec/rpcd/youtube-policy; chmod 0755 /usr/libexec/rpcd/youtube-policy' <<'RPC_FIXTURE'
+          #!/bin/sh
+          test "$1" = list || exit 1
+          printf '%s\n' '{"status": {}, "apply": {"mode": ""}}'
+          RPC_FIXTURE
           vm 'set -e
             p=/usr/libexec/rpcd/mptcp-paused-diagnostics
             test -f /etc/mptcp-suite/paused
@@ -119,6 +134,10 @@ jobs:
               sleep 12 && test "$(pidof rpcd)" = "$pid"
             }
             check_rpcd || { logread -e rpcd | tail -n 25; exit 1; }
+            for n in netcontrol-profiles xray-traffic-rules youtube-policy; do
+              ubus list "$n"
+            done
+            echo VM_EXTRA_RPC_SCHEMAS_OK
             echo VM_RPCD_WITHOUT_PLUGIN_OK
             mv /tmp/ci-diagnostics.disabled "$p"
             check_rpcd && ubus call mptcp-paused-diagnostics status "{}" ||
