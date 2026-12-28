@@ -89,8 +89,21 @@ jobs:
             exit 1
           fi
           vm 'test -f /etc/mptcp-suite/paused && mkdir -p /tmp/suite-ci /tmp/suite-r2'
-          scp -O "${sshopts[@]}" -P 2222 apks-r2/x86_64/action/*.apk root@127.0.0.1:/tmp/suite-r2/
-          scp -O "${sshopts[@]}" -P 2222 apks/x86_64/action/luci-app-mptcp-suite-0.1-r5.apk root@127.0.0.1:/tmp/suite-ci/
+          copy_apks() {
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if timeout 30s scp -O "${sshopts[@]}" -P 2222 "$@"; then
+                echo VM_APK_COPY_OK
+                return 0
+              fi
+              echo "VM_APK_COPY_RETRY attempt=$attempt" >&2
+              sleep 4
+            done
+            echo VM_APK_COPY_FAILED >&2
+            return 1
+          }
+          copy_apks apks-r2/x86_64/action/*.apk root@127.0.0.1:/tmp/suite-r2/
+          copy_apks apks/x86_64/action/luci-app-mptcp-suite-0.1-r5.apk root@127.0.0.1:/tmp/suite-ci/
           vm 'set -e; ip -4 route replace default via 192.168.1.2 dev br-lan; uci add_list dhcp.@dnsmasq[0].server=192.168.1.3; /etc/init.d/dnsmasq restart'
           dns_ready=0
           for attempt in 1 2 3 4 5; do
