@@ -1,7 +1,7 @@
-name: OpenWrt LuCI r5 VM test
+name: OpenWrt LuCI r2 to r5 upgrade
 'on':
   push:
-    branches: ['ci/luci-r5-vm']
+    branches: ['ci/luci-r2-r5-upgrade']
 permissions:
   actions: read
 jobs:
@@ -21,9 +21,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=edaea1204554ec70dabc2204549432cb22174f14
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&status=success" | jq -er --arg sha "$sha" '[.workflow_runs[] | select(.run_number == 92 and .head_branch == "feat/luci-paused-diagnostics" and .head_sha == $sha) | .id] | if length == 1 then .[0] else error("Expected exactly one successful build #92 for the full commit SHA") end')
-          echo "Verified build #92: run ID $id"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=main&status=success" | jq -er '[.workflow_runs[] | select(.run_number == 93 and (.head_sha | startswith("b64fc88"))) | .id] | if length == 1 then .[0] else error("Build #93 tidak ditemukan") end')
+          echo "Verified build #93: run ID $id"
+          gh run download 52122700293 -R "$GITHUB_REPOSITORY" -n mptcp-suite-apks-x86_64 -D "$RUNNER_TEMP/apks-r2"
+          test -f "$RUNNER_TEMP/apks-r2/x86_64/action/luci-app-mptcp-suite-0.1-r2.apk"
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n mptcp-suite-apks-x86_64 -D "$RUNNER_TEMP/apks"
           test -f "$RUNNER_TEMP/apks/x86_64/action/luci-app-mptcp-suite-0.1-r5.apk" || { echo 'Expected LuCI 0.1-r5 APK missing from build artifact' >&2; exit 1; }
           if find "$RUNNER_TEMP/apks" -name 'coreutils-timeout-*.apk' | grep -q .; then
@@ -73,8 +74,9 @@ jobs:
           test -s vm-hostkeys
           sshopts=(-i "$PWD/vm-key" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$PWD/vm-hostkeys")
           vm() { ssh "${sshopts[@]}" -p 2222 root@127.0.0.1 "$@"; }
-          vm 'test -f /etc/mptcp-suite/paused && mkdir -p /tmp/suite-ci'
-          scp -O "${sshopts[@]}" -P 2222 apks/x86_64/action/*.apk root@127.0.0.1:/tmp/suite-ci/
+          vm 'test -f /etc/mptcp-suite/paused && mkdir -p /tmp/suite-ci /tmp/suite-r2'
+          scp -O "${sshopts[@]}" -P 2222 apks-r2/x86_64/action/*.apk root@127.0.0.1:/tmp/suite-r2/
+          scp -O "${sshopts[@]}" -P 2222 apks/x86_64/action/luci-app-mptcp-suite-0.1-r5.apk root@127.0.0.1:/tmp/suite-ci/
           vm 'set -e; ip -4 route replace default via 192.168.1.2 dev br-lan; uci add_list dhcp.@dnsmasq[0].server=192.168.1.3; /etc/init.d/dnsmasq restart'
           dns_ready=0
           for attempt in 1 2 3 4 5; do
@@ -90,8 +92,8 @@ jobs:
             vm '/etc/init.d/dnsmasq status; logread -e dnsmasq | tail -n 30'
             exit 1
           fi
-          vm 'set -e; if command -v timeout >/dev/null 2>&1; then echo "Unexpected timeout in base image" >&2; exit 1; fi; apk update; apk add --allow-untrusted /tmp/suite-ci/*.apk; apk list -I luci-app-mptcp-suite | grep -Fq "0.1-r5"; test -f /etc/mptcp-suite/paused'
-          echo VM_APK_INSTALL_OK
+          vm 'set -e; if command -v timeout >/dev/null 2>&1; then echo "Unexpected timeout in base image" >&2; exit 1; fi; apk update; apk add --allow-untrusted /tmp/suite-r2/*.apk; apk list -I luci-app-mptcp-suite | grep -Fq "luci-app-mptcp-suite-0.1-r2 "; test -f /etc/mptcp-suite/paused; echo VM_R2_INSTALLED; uci set mptcp_profiles.ci_upgrade=ci_fixture; uci set mptcp_profiles.ci_upgrade.marker=preserve_me; uci commit mptcp_profiles; sha256sum /etc/config/mptcp_profiles > /tmp/ci-profile.sha256; apk add --allow-untrusted /tmp/suite-ci/luci-app-mptcp-suite-0.1-r5.apk; sha256sum -c /tmp/ci-profile.sha256; echo VM_CONFIG_PRESERVED; apk list -I luci-app-mptcp-suite | grep -Fq "0.1-r5"; test -f /etc/mptcp-suite/paused'
+          echo VM_UPGRADE_R2_TO_R5_OK
           vm 'set -e; apk info -e coreutils-timeout; command -v timeout'
           echo VM_TIMEOUT_DEPENDENCY_OK
           export VM_PASSWORD=$(openssl rand -hex 16)
