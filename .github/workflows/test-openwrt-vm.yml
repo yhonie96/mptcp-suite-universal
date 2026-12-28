@@ -1,7 +1,7 @@
 name: OpenWrt LuCI r2 to r5 upgrade
 'on':
   push:
-    branches: ['ci/luci-r2-r5-upgrade']
+    branches: ['ci/luci-rpcd-audit']
 permissions:
   actions: read
 jobs:
@@ -94,6 +94,8 @@ jobs:
           fi
           vm 'set -e; if command -v timeout >/dev/null 2>&1; then echo "Unexpected timeout in base image" >&2; exit 1; fi; apk update; apk add --allow-untrusted /tmp/suite-r2/*.apk; apk list -I luci-app-mptcp-suite | grep -Fq "luci-app-mptcp-suite-0.1-r2 "; test -f /etc/mptcp-suite/paused; echo VM_R2_INSTALLED; uci set mptcp_profiles.ci_upgrade=ci_fixture; uci set mptcp_profiles.ci_upgrade.marker=preserve_me; uci commit mptcp_profiles; sha256sum /etc/config/mptcp_profiles > /tmp/ci-profile.sha256; apk add --allow-untrusted /tmp/suite-ci/luci-app-mptcp-suite-0.1-r5.apk; sha256sum -c /tmp/ci-profile.sha256; echo VM_CONFIG_PRESERVED; apk list -I luci-app-mptcp-suite | grep -Fq "0.1-r5"; test -f /etc/mptcp-suite/paused'
           echo VM_UPGRADE_R2_TO_R5_OK
+          echo VM_RPCD_INVENTORY
+          vm 'apk list -I; ls -l /usr/libexec/rpcd /usr/lib/rpcd' | grep -E '^(rpcd|libubus|libubox|libblobmsg|libjson-c|libc-|luci-base|/usr/lib|-)'
           vm 'set -e; apk info -e coreutils-timeout; command -v timeout'
           echo VM_TIMEOUT_DEPENDENCY_OK
           export VM_PASSWORD=$(openssl rand -hex 16)
