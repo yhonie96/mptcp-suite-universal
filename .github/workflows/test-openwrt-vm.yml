@@ -216,3 +216,51 @@ jobs:
           sleep 3
           EXPECTED_DNS='Alamat sinkhole terdeteksi' "$RUNNER_TEMP/browser/bin/python" vm-browser.py
           echo VM_DNS_SINKHOLE_OK
+          vm 'sh -s' <<'UCODE_AUDIT'
+          set -eu
+          test -f /etc/mptcp-suite/paused
+          d=/usr/share/rpcd/ucode
+          p="$d/ci_ucode_audit.uc"
+          for f in "$p" "$p.before-buttons" "$p.before-schedule.bak" "$p.safe-schedule.bak"; do
+            test ! -e "$f" && test ! -L "$f" || exit 1
+          done
+
+          write_probe() {
+            printf 'return { %s: { ping: { call: function() { return { ok: true }; } } } };\n' "$2" > "$1"
+            chmod "$3" "$1"
+          }
+          stable_rpcd() {
+            /etc/init.d/rpcd restart &&
+            sleep 3 &&
+            first=$(pidof rpcd) &&
+            timeout 5s ubus call ci_ucode_primary ping '{}' &&
+            sleep 12 &&
+            test "$(pidof rpcd)" = "$first" &&
+            timeout 5s ubus call mptcp-paused-diagnostics status '{}' >/dev/null
+          }
+          fail_phase() {
+            echo "VM_UCODE_PHASE_FAILED $1"
+            logread | grep -Ei 'rpcd|ci_ucode|segfault' | tail -n 30 || :
+            exit 1
+          }
+
+          write_probe "$p" ci_ucode_primary 0644
+          stable_rpcd || fail_phase baseline
+          echo VM_UCODE_BASELINE_OK
+
+          cp "$p" "$p.before-buttons"
+          chmod 0755 "$p.before-buttons"
+          write_probe "$p.before-schedule.bak" ci_ucode_bak_exec 0755
+          write_probe "$p.safe-schedule.bak" ci_ucode_bak_plain 0644
+          stable_rpcd || fail_phase with_backups
+          echo VM_UCODE_WITH_BACKUPS_STABLE
+
+          for obj in ci_ucode_bak_exec ci_ucode_bak_plain; do
+            if timeout 5s ubus list | grep -Fxq "$obj"; then
+              echo "VM_UCODE_BACKUP_REGISTERED $obj"
+            else
+              echo "VM_UCODE_BACKUP_NOT_SEEN $obj"
+            fi
+          done
+          logread | grep -Ei 'ci_ucode|unable to register ubus object' | tail -n 20 || :
+          UCODE_AUDIT
