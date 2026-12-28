@@ -139,9 +139,26 @@ jobs:
             mv "$p" /tmp/ci-diagnostics.disabled
             apk add rpcd=2026.10.04~d99f703e-r1 rpcd-mod-file=2026.10.04~d99f703e-r1 rpcd-mod-iwinfo=2026.10.04~d99f703e-r1 rpcd-mod-rpcsys=2026.10.04~d99f703e-r1 rpcd-mod-ucode=2026.10.04~d99f703e-r1 libubox20260213=2026.11.02~ff13b89e-r1 libblobmsg-json20260213=2026.11.02~ff13b89e-r1 libucode20230711=2026.07.09~b885dd0f-r5 ucode=2026.07.09~b885dd0f-r5
             check_rpcd() {
-              /etc/init.d/rpcd restart && sleep 3 &&
-              pid=$(pidof rpcd) && ubus list session &&
-              sleep 12 && test "$(pidof rpcd)" = "$pid"
+              old_pids=$(pidof rpcd || :)
+              echo "VM_RPCD_RESTART_OLD_PID=$old_pids"
+              /etc/init.d/rpcd restart || return 1
+              for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                sleep 2
+                pid=$(pidof rpcd || :)
+                case "$pid" in ""|*[!0-9]*) continue;; esac
+                case " $old_pids " in *" $pid "*) continue;; esac
+                if timeout 5s ubus list session | grep -Fxq session; then
+                  echo "VM_RPCD_RESTART_NEW_PID=$pid"
+                  sleep 12
+                  current=$(pidof rpcd || :)
+                  echo "VM_RPCD_RESTART_OBSERVED_PID=$current"
+                  test "$current" = "$pid" &&
+                    timeout 5s ubus list session | grep -Fxq session
+                  return $?
+                fi
+              done
+              echo VM_RPCD_RESTART_NOT_READY
+              return 1
             }
             check_rpcd || { logread -e rpcd | tail -n 25; exit 1; }
             for n in netcontrol-profiles xray-traffic-rules youtube-policy; do
